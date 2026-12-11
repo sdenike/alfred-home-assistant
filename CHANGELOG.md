@@ -1,9 +1,21 @@
 # Changelog
 
+Changes in this fork of [dulangaj/alfred-home-assistant](https://github.com/dulangaj/alfred-home-assistant). The original has no version history; 1.0.0 below is its state when forked.
+
 ## 1.2.0 (2026-12-11), fork
 
 ### Added
-- Typing in the panel searches the whole home, not just the current view: matching devices from every room and matching room cards, with kind words (`heater`, `ac`, `plug`, `lamp`) as synonyms. Return toggles the selected result; opening a view clears the search.
+- Typing in the panel searches the whole home from any view (Pinned, a floor or a room), not just what is on screen. Results are the main controls of every room, pinned devices and devices with no room, plus matching room cards.
+- Kind words find devices whose names don't contain them: `heater`, `ac` or `thermostat` find climate devices, `plug` or `outlet` switches, `lamp` lights, `blinds` covers, `tv` or `speaker` media players.
+- A title bar shows the search and how many devices and rooms matched; "Nothing matches" points to ⌘E for sensors and settings.
+
+### Changed
+- The panel's own filter matches each tile's name, room, entity ID and kind, not only its name, so it agrees with the search results.
+- <kbd>↩</kbd> while searching toggles the selected device, or opens the selected room card when no device is selected.
+- Opening a view (keyword, the menu or a room card) clears the search field.
+- Search results put name matches before room-only matches and unavailable devices last, and show at most 12 devices.
+- Settings such as "Child lock" or "Disable LED" stay out of search results, as they do in room views.
+- `.gitignore` also excludes `.env`, `*.hdr` and `*.token` files.
 
 ## 1.1.0 (2026-12-11), fork
 
@@ -12,6 +24,7 @@
 - Room view: the room's main devices, summary cards (temperature, humidity, motion, doors and windows, leaks), and Lights on / Lights off for the room.
 - Floor view: one card per room with a status line, a light toggle and a link into the room; Lights on / Lights off for the floor.
 - The panel remembers the last view.
+- Floor view keyboard control: arrow keys move between room cards and <kbd>↩</kbd> opens the selected room.
 - Configure Workflow › Ignore readings: pattern for equipment sensors left out of room temperature and humidity.
 - `tools/build.sh` to package the workflow.
 
@@ -28,3 +41,7 @@
 - `curl` ignores `~/.curlrc` and is limited to `http`/`https`; the address is checked before any request.
 - Toggle is sent only to domains that support it.
 - Area-wide light commands target the room's listed lights, not `area_id`, so LEDs and screens on other devices are left alone.
+
+## 1.0.0, original
+
+The upstream workflow: a single panel of pinned devices opened with `home`, ⌘E to search and pin entities, tiles with the controls each device supports, sensor reading cards, and the last saved states when Home Assistant is offline.

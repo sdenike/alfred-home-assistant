@@ -6,6 +6,21 @@ This is a fork of [dulangaj/alfred-home-assistant](https://github.com/dulangaj/a
 
 ![Home panel](screenshot.png)
 
+## What's different from the original
+
+| | Original | This fork |
+| --- | --- | --- |
+| Views | One panel of pinned devices | Pinned, each floor and each room, from a menu or `home <room or floor>` |
+| Typing in the panel | Filters the tiles on screen by name | Searches the whole home by name, room, ID and kind (`heater` finds thermostats), and shows matching rooms |
+| Room and floor info | None | Room cards with lights, temperature, humidity, motion, doors and windows, leaks; Lights on / off per room and floor |
+| ⌘E picker | Filters the first 500 entities by name | Searches every entity by name, room and ID, and shows each one's room |
+| Reading Home Assistant | `GET /api/states` (every entity) on each refresh | `POST /api/template` for only the entities on screen |
+| Caches | Shared temporary folder | Alfred's workflow cache folder, owner-only |
+| Input checks | Basic | Every entity ID, room, number and option is validated; `curl` limited to `http`/`https` and ignores `~/.curlrc` |
+| Bundle ID | `com.dullylabs.alfredui.home` | `io.denike.alfredui.home`, so both can be installed |
+
+Full list in [CHANGELOG.md](CHANGELOG.md).
+
 ## Usage
 
 | Type | Opens |
