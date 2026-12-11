@@ -1,14 +1,28 @@
 #!/usr/bin/osascript -l JavaScript
-// Home panel backend: home [state | firstrun | pick | pin <id> | toggle <id> | level <id> <pct> | step <id> <±1> | warm <id> <step> | hue <id> <degrees> | mode <id> <i> | fan <id> <i> | option <id> <v> | option2 <id> <v>].
-// Reads ha_url, ha_token and entities (one ID per line) from the workflow configuration and prints Alfred UI JSON actions.
-// Each tile shows the controls its entity's attributes say it supports, like Home Assistant's own tile card features.
+// Home panel backend. Prints Alfred UI JSON actions.
+//   View:    open | state | firstrun | scope <pinned|floor:ID|area:ID> | up | enter <entity> <scope>
+//   Picker:  pick | search <text> | pin <entity>
+//   Rooms:   lights <on|off> (whole view) | roomlights <area>
+//   Devices: toggle <id> | level <id> <pct> | step <id> <±1> | warm <id> <step> | hue <id> <degrees>
+//            mode <id> <i> | fan <id> <i> | option <id> <v> | option2 <id> <v>
+// Configuration (workflow variables): ha_url, ha_token, entities (pinned IDs, one per line), ignore_readings (regex).
+// Session variables: scope (persisted), query (keyword argument), layout, q.
+//
+// Home Assistant is read through POST /api/template, which returns only the entities on screen (a few KB)
+// instead of GET /api/states (every entity, often megabytes). Rooms and floors come from the same endpoint.
 ObjC.import("stdlib")
+ObjC.import("Foundation")
 const app = Application.currentApplication()
 app.includeStandardAdditions = true
 
 const env = name => { try { return ObjC.unwrap($.getenv(name)) || "" } catch { return "" } }
 const sh = s => "'" + String(s).replace(/'/g, "'\\''") + "'"
 const readJSON = path => JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null)))
+
+// Everything that reaches a shell, AppleScript or Home Assistant from the UI is checked against these first.
+const ENTITY_ID = /^[a-z0-9_]+\.[a-z0-9_]+$/
+const SCOPE_ID = /^(pinned|(floor|area):[a-z0-9_]+)$/
+const validId = id => ENTITY_ID.test(id)
 
 const TOGGLE = ["light", "switch", "fan", "input_boolean", "climate", "media_player", "cover", "lock", "humidifier", "siren", "vacuum"]
 // Generic Home Assistant controls: a pick-one list (select) and a value in a range (number); devices of any kind expose settings through these.
@@ -28,54 +42,175 @@ const MODE_BG = { cool: "#0A84FF", heat: "#FF9F0A", dry: "#30B0C7", fan_only: "#
 const CHIPS = 7  // Climate modes and fan speeds become buttons up to this many; longer lists stay in menus.
 const STEPS = 12  // Brightness, warmth and colour bars share one width.
 const RANKED = ["climate", "light", "switch", "fan", "humidifier", "cover", "media_player", "lock", "vacuum", "scene", "script", "sensor", "binary_sensor", "weather"]
+// Domains the entity picker leaves out: nothing in them can be shown or controlled from a tile.
+const UNPICKABLE = ["update", "event", "device_tracker", "conversation", "tts", "stt", "ai_task", "image", "camera", "zone", "sun", "person",
+  "calendar", "todo", "assist_satellite", "wake_word", "automation", "tag", "notify", "text", "time", "date", "datetime", "timer_list"]
+const PICK_LIMIT = 200
+// Only these attributes are sent back by Home Assistant; they are all the tiles read.
+const ATTRS = ["friendly_name", "unit_of_measurement", "device_class", "entity_id", "supported_color_modes", "color_mode", "brightness",
+  "color_temp_kelvin", "min_color_temp_kelvin", "max_color_temp_kelvin", "hs_color", "effect_list", "effect", "percentage", "preset_modes",
+  "preset_mode", "current_position", "volume_level", "source_list", "source", "options", "mode", "min", "max", "step", "hvac_modes",
+  "hvac_action", "fan_modes", "fan_mode", "temperature", "current_temperature", "current_humidity", "min_temp", "max_temp", "target_temp_step"]
+// Readings whose name or ID matches this are equipment, not the room (CPU, printer bed, dew point...). Overridable in Configure Workflow.
+const IGNORE_DEFAULT = "cpu|processor|chip|soc|board|phy|local temp|nozzle|bed temp|target|setpoint|backplate|coolant|outside|dew point|feels like|wet bulb|battery|poe|udm|ams"
 
 const url = (/^https?:\/\//.test(env("ha_url")) ? env("ha_url") : "http://" + env("ha_url")).replace(/\/(api\/?)?$/, "").replace(/\/+$/, "")
 const token = env("ha_token")
-let pinned = env("entities").split(/[\s,]+/).filter(Boolean)
+const shownUrl = url.replace(/\/\/[^/@]*@/, "//")  // Never echo user:password@ from the address back into the UI.
+let pinned = env("entities").split(/[\s,]+/).filter(validId)
+const ignoreReadings = (() => { try { return new RegExp(env("ignore_readings") || IGNORE_DEFAULT, "i") } catch { return new RegExp(IGNORE_DEFAULT, "i") } })()
+const bundleId = /^[\w.-]+$/.test(env("alfred_workflow_bundleid")) ? env("alfred_workflow_bundleid") : "io.denike.alfredui.home"
+
+// ---------------------------------------------------------------- Home Assistant
 
 // ha_mock: a saved /api/states file to read instead of Home Assistant; commands are then dropped, so tests never touch the home.
 const mock = env("ha_mock")
-function api(path, body) {
-  if (mock) {
-    const list = readJSON(mock)
-    return path === "states" ? list : body ? [] : list.find(e => "states/" + e.entity_id === path)
-  }
-  const cmd = `printf %s ${sh("Authorization: Bearer " + token)} | curl -sS -m ${body ? 10 : 3} -H @- -H 'Content-Type: application/json' ` +
-    (body ? `-X POST --data ${sh(JSON.stringify(body))} ` : "") + `-w '\\n%{http_code}' ${sh(url + "/api/" + path)} 2>/dev/null || true`
+let mockList = null
+const mockStates = () => mockList || (mockList = readJSON(mock))
+
+// One HTTP(S) call. The token never appears in a command line: Alfred exports ha_token to this script's environment,
+// the shell's builtin printf expands it, and curl reads the header from stdin. -q skips ~/.curlrc; -g turns off URL globbing.
+function api(path, body, timeout) {
+  const cmd = `printf %s "Authorization: Bearer $ha_token" | curl -q -g -sS --proto =http,https -m ${timeout || (body ? 10 : 5)} -H @- ` +
+    `-H 'Content-Type: application/json' ` + (body ? `-X POST --data-binary ${sh(JSON.stringify(body))} ` : "") +
+    `-w '\\n%{http_code}' ${sh(url + "/api/" + path)} 2>/dev/null || true`
   const out = app.doShellScript(cmd, { alteringLineEndings: false })
-  const code = out.slice(out.lastIndexOf("\n") + 1)
-  if (code === "401") throw new Error("Home Assistant didn't accept the token.")
-  if (code !== "200" && code !== "201") throw new Error(`Can't reach Home Assistant at ${url}.`)
-  return JSON.parse(out.slice(0, out.lastIndexOf("\n")))
+  const cut = out.lastIndexOf("\n"), code = out.slice(cut + 1), text = out.slice(0, Math.max(cut, 0))
+  if (code === "401" || code === "403") throw new Error("Home Assistant didn't accept the token.")
+  if (code === "400") { let m = ""; try { m = JSON.parse(text).message } catch {} ; throw new Error(m || "Home Assistant refused the request.") }
+  if (code !== "200" && code !== "201") throw new Error(`Can't reach Home Assistant at ${shownUrl}.`)
+  return JSON.parse(text)
 }
 
-const CACHE = ObjC.unwrap($.NSTemporaryDirectory()) + "com.dullylabs.alfredui.home.states.json"
-let offlineSince = null  // When Home Assistant can't be reached, the last saved states are shown instead.
-function states(maxAge) {
-  const attrs = $.NSFileManager.defaultManager.attributesOfItemAtPathError(CACHE, null), saved = attrs.js && attrs.js.NSFileModificationDate.js
-  if (maxAge && saved && (Date.now() - saved.getTime()) / 1000 < maxAge) return readJSON(CACHE)
-  let list
-  try { list = api("states") } catch (err) {
-    if (!saved || /token/.test(err.message)) throw err
-    offlineSince = saved
-    return readJSON(CACHE)
+// Renders a Jinja template in Home Assistant; values come in through `variables`, never pasted into the template text.
+const template = (src, variables) => api("template", { template: src, variables }, 8)
+
+const T_STATES = `{%- set ns = namespace(o=[]) -%}
+{%- for i in ids -%}{%- set p = i.split(".") -%}{%- set s = states[p[0]][p[1]] -%}
+{%- if s -%}{%- set a = namespace(d={}) -%}
+{%- for k in keys if k in s.attributes -%}{%- set v = s.attributes[k] -%}
+{%- if v is string or v is number or v is boolean or v is none or (v is sequence and v is not mapping) -%}{%- set a.d = dict(a.d, **{k: v}) -%}{%- endif -%}
+{%- endfor -%}
+{%- set ns.o = ns.o + [{"entity_id": s.entity_id, "state": s.state, "attributes": a.d}] -%}
+{%- endif -%}{%- endfor -%}{{ ns.o | to_json }}`
+
+// Floors in Home Assistant's order, each with its rooms; a room lists its main controls (an entity named like its device,
+// or one with no device) and its climate, motion and opening sensors. Rooms without a floor go last.
+const T_CATALOG = `{%- set g = namespace(l=[]) -%}
+{%- for f in floors() -%}{%- set g.l = g.l + [[f, floor_name(f), floor_areas(f)]] -%}{%- endfor -%}
+{%- set rest = areas() | reject("in", g.l | map(attribute=2) | sum(start=[])) | list -%}
+{%- if rest -%}{%- set g.l = g.l + [["", "Other rooms", rest]] -%}{%- endif -%}
+{%- set out = namespace(l=[]) -%}
+{%- for fid, fname, fareas in g.l -%}{%- set fl = namespace(l=[]) -%}
+{%- for a in fareas -%}{%- set ar = namespace(c=[], r=[]) -%}
+{%- for e in area_entities(a) | sort if not is_hidden_entity(e) -%}
+{%- set d = e.split(".")[0] -%}{%- set n = state_attr(e, "friendly_name") -%}{%- set dev = device_id(e) -%}
+{%- if d in control and (not dev or n in [device_attr(dev, "name_by_user"), device_attr(dev, "name")]) -%}{%- set ar.c = ar.c + [e] -%}
+{%- elif (d == "sensor" and state_attr(e, "device_class") in ["temperature", "humidity"]) or (d == "binary_sensor" and state_attr(e, "device_class") in ["door", "window", "garage_door", "opening", "motion", "occupancy", "moisture"]) -%}{%- set ar.r = ar.r + [[e, n]] -%}
+{%- endif -%}{%- endfor -%}
+{%- set fl.l = fl.l + [{"id": a, "name": area_name(a), "c": ar.c, "r": ar.r}] -%}
+{%- endfor -%}{%- set out.l = out.l + [{"id": fid, "name": fname, "areas": fl.l}] -%}
+{%- endfor -%}{{ out.l | to_json }}`
+
+// Every entity the picker can show, as parallel columns (cheap to render), a page at a time: Home Assistant caps
+// template output at 256 KB. ID, name, room (an index into k/m), state, unit.
+const INDEX_PAGE = 800
+const T_INDEX = `{%- set all = states | rejectattr("domain", "in", skip) | sort(attribute="entity_id") | list -%}
+{%- set s = all[start:start + size] -%}{%- set k = areas() | list -%}{{ {
+"total": all | count, "k": k, "m": k | map("area_name") | list,
+"i": s | map(attribute="entity_id") | list, "n": s | map(attribute="name") | list,
+"a": s | map(attribute="entity_id") | map("area_id") | list, "s": s | map(attribute="state") | map("truncate", 24) | list,
+"u": s | map(attribute="attributes.unit_of_measurement", default="") | list } | to_json }}`
+
+// ---------------------------------------------------------------- Cache (Alfred's per-workflow cache folder, owner-only)
+
+const fm = $.NSFileManager.defaultManager
+const CACHE = (() => {
+  const dir = env("alfred_workflow_cache") || ObjC.unwrap($.NSTemporaryDirectory()) + bundleId
+  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $({ NSFilePosixPermissions: 0o700 }), null)
+  return dir + "/"
+})()
+function cacheAge(name) {
+  const attrs = fm.attributesOfItemAtPathError(CACHE + name, null), saved = attrs.js && attrs.js.NSFileModificationDate.js
+  return saved ? { saved, age: (Date.now() - saved.getTime()) / 1000 } : null
+}
+function cacheWrite(name, value) {
+  $(JSON.stringify(value)).writeToFileAtomicallyEncodingError(CACHE + name, true, $.NSUTF8StringEncoding, null)
+  fm.setAttributesOfItemAtPathError($({ NSFilePosixPermissions: 0o600 }), CACHE + name, null)
+}
+// Fresh enough cache, else Home Assistant, else (when it can't be reached) the stale cache.
+let offlineSince = null
+function cached(name, maxAge, load) {
+  const c = cacheAge(name)
+  if (c && c.age < maxAge) return readJSON(CACHE + name)
+  try { const v = load(); cacheWrite(name, v); return v } catch (err) {
+    if (!c || /token/.test(err.message)) throw err
+    offlineSince = offlineSince || c.saved
+    return readJSON(CACHE + name)
   }
-  $(JSON.stringify(list)).writeToFileAtomicallyEncodingError(CACHE, true, $.NSUTF8StringEncoding, null)
+}
+
+// ---------------------------------------------------------------- Data
+
+// States of just these entities; the last ones seen are kept so the panel still shows something when Home Assistant is down.
+function fetchStates(ids) {
+  ids = [...new Set(ids.filter(validId))]
+  if (!ids.length) return []
+  if (mock) return mockStates().filter(e => ids.includes(e.entity_id))
+  let list
+  try { list = template(T_STATES, { ids, keys: ATTRS }) } catch (err) {
+    const c = cacheAge("states.json")
+    if (!c || /token/.test(err.message)) throw err
+    offlineSince = c.saved
+    const saved = readJSON(CACHE + "states.json")
+    return ids.map(id => saved[id]).filter(Boolean)
+  }
+  const c = cacheAge("states.json"), saved = c ? readJSON(CACHE + "states.json") : {}
+  list.forEach(e => { saved[e.entity_id] = e })
+  cacheWrite("states.json", saved)
   return list
 }
+const fetchState = id => fetchStates([id])[0] || { entity_id: id, state: "unavailable", attributes: {} }
+
+// Floors › rooms, refreshed every few minutes (areas rarely change). Readings matching ignore_readings are dropped here.
+function catalog(maxAge = 600) {
+  if (mock) return []
+  const floors = cached("catalog.json", maxAge, () => template(T_CATALOG, { control: TOGGLE }))
+  floors.forEach(f => f.areas.forEach(a => { a.r = a.r.filter(([id, n]) => !ignoreReadings.test(`${id} ${n || ""}`)).map(([id]) => id); a.floor = f.id }))
+  return floors
+}
+const allAreas = cat => cat.flatMap(f => f.areas)
+
+// Every entity, for the picker: [id, name, room, state, unit].
+function index(maxAge) {
+  if (mock) return mockStates().map(e => [e.entity_id, name(e), "", e.state, e.attributes.unit_of_measurement || ""])
+  return cached("index.json", maxAge, () => {
+    const rows = []
+    for (let start = 0, total = 1; start < total && start < 20 * INDEX_PAGE; start += INDEX_PAGE) {
+      const c = template(T_INDEX, { skip: UNPICKABLE, start, size: INDEX_PAGE }), room = Object.fromEntries(c.k.map((k, j) => [k, c.m[j]]))
+      total = c.total
+      c.i.forEach((id, j) => rows.push([id, c.n[j], room[c.a[j]] || "", c.s[j], c.u[j] || ""]))
+    }
+    return rows
+  })
+}
+
+// ---------------------------------------------------------------- Entities
 
 const domain = id => id.split(".")[0]
-const service = (name, id, data = {}) => api(`services/${name.replace(".", "/")}`, { entity_id: id, ...data })
+const service = (name, target, data = {}) => mock ? [] : api(`services/${name.replace(".", "/")}`, { entity_id: target, ...data })
 const name = e => e.attributes.friendly_name || e.entity_id
 const isOn = e => !OFF.includes(e.state)
 const isControl = e => TOGGLE.includes(domain(e.entity_id)) || PRESS[domain(e.entity_id)] || SETTING.includes(domain(e.entity_id))
 const isNumber = id => ["number", "input_number"].includes(domain(id))
+const isGroup = e => Array.isArray(e.attributes.entity_id)
 
-function value(e) {
-  const n = Number(e.state), unit = e.attributes.unit_of_measurement
-  if (/^\d{4}-\d\d-\d\dT/.test(e.state)) return ""
-  return e.state === "" || isNaN(n) ? e.state.replace(/_/g, " ") : `${Math.round(n * 10) / 10}${unit ? " " + unit : ""}`
+function value(state, unit) {
+  const n = Number(state)
+  if (/^\d{4}-\d\d-\d\dT/.test(state)) return ""
+  return state === "" || isNaN(n) ? String(state).replace(/_/g, " ") : `${Math.round(n * 10) / 10}${unit ? " " + unit : ""}`
 }
+const entityValue = e => value(e.state, e.attributes.unit_of_measurement)
 
 // The 0-100 level a tile's meter shows, or null when the entity has none.
 function level(e) {
@@ -117,11 +252,13 @@ function options(e) {  // [primary picker values, secondary picker values, selec
   return [[], []]
 }
 
+const pctAt = i => Math.round((i + 1) * 100 / STEPS)
+
 function tile(e) {
   const d = domain(e.entity_id), a = e.attributes, on = isOn(e) && TOGGLE.includes(d), lvl = level(e)
   const [opts, opts2, sel, sel2] = options(e)
   const climate = d === "climate", tint = climate && on && MODE_TINT[e.state]
-  const state = climate ? LABEL[e.state] || e.state : isNumber(e.entity_id) ? value(e) : lvl != null && on ? `${lvl}%` : e.state.replace(/_/g, " ")
+  const state = climate ? LABEL[e.state] || e.state : isNumber(e.entity_id) ? entityValue(e) : lvl != null && on ? `${lvl}%` : e.state.replace(/_/g, " ")
   const row = {
     uid: e.entity_id, entity: e.entity_id, "key.text": `${name(e)} ${e.entity_id.replace(/[._]/g, " ")}`,
     "name.text": name(e), "state.text": state, "switchview.hidden": !TOGGLE.includes(d), "run.hidden": !PRESS[d],
@@ -129,7 +266,6 @@ function tile(e) {
     "icon.image": { type: "symbol", src: (SYMBOL[d] || "circle.dotted") + (on ? ".fill" : "") },
     "icon.contenttintcolour": tint || (on ? "systemYellowColor" : "secondaryLabelColor"),
     "tile.background": tint ? { light: MODE_BG[e.state] + "22", dark: MODE_BG[e.state] + "18" } : on ? { light: "#FFCC0022", dark: "#FFCC0018" } : { light: "#0000000D", dark: "#FFFFFF14" },
-    "levelrow.hidden": lvl == null, "temprow.hidden": d !== "climate",
     "target.text": a.temperature == null ? "–" : `${a.temperature}°`, "current.text": a.current_temperature == null ? "" : `${a.current_temperature}° now`,
     "options.hidden": !opts.length || climate && opts.length <= CHIPS, "options.items": opts.map(v => ({ text: (climate && LABEL[v]) || String(v).replace(/_/g, " "), value: v })), "options.selected": sel,
     "options2.hidden": !opts2.length || climate && opts2.length <= CHIPS, "options2.items": opts2.map(v => ({ text: `Fan ${v}`, value: v })), "options2.selected": sel2,
@@ -158,8 +294,6 @@ function tile(e) {
   return row
 }
 
-const pctAt = i => Math.round((i + 1) * 100 / STEPS)
-
 // One clickable swatch per step; each bar's segments are built here so the step count lives in one place.
 const BARS = {
   levelrow: i => ["seg", "level", pctAt(i), `${pctAt(i)}%`],
@@ -180,37 +314,161 @@ function fillBars(node) {
   return node
 }
 
+// ---------------------------------------------------------------- Rooms and floors
+
+const median = xs => { const s = xs.slice().sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
+const round1 = n => Math.round(n * 10) / 10
+
+// What a room is doing, from its main controls (c) and room sensors (r).
+function roomStatus(area, byId) {
+  const get = ids => ids.map(id => byId[id]).filter(e => e && e.state !== "unavailable" && e.state !== "unknown")
+  const controls = get(area.c), readings = get(area.r)
+  const lights = controls.filter(e => domain(e.entity_id) === "light" && !isGroup(e))
+  const nums = cls => readings.filter(e => e.attributes.device_class === cls).map(e => Number(e.state)).filter(Number.isFinite)
+  const unitOf = cls => (readings.find(e => e.attributes.device_class === cls) || { attributes: {} }).attributes.unit_of_measurement || ""
+  const temps = nums("temperature"), hums = nums("humidity")
+  controls.filter(e => domain(e.entity_id) === "climate").forEach(e => {
+    if (Number.isFinite(e.attributes.current_temperature) && !temps.length) temps.push(e.attributes.current_temperature)
+    if (Number.isFinite(e.attributes.current_humidity) && !hums.length) hums.push(e.attributes.current_humidity)
+  })
+  const on = cls => readings.filter(e => cls.includes(e.attributes.device_class))
+  const motion = on(["motion", "occupancy"]), openings = on(["door", "window", "garage_door", "opening"]), leaks = on(["moisture"])
+  return {
+    lights: lights.length, lightsOn: lights.filter(e => e.state === "on").length,
+    temp: temps.length ? `${round1(median(temps))} ${unitOf("temperature") || "°"}`.replace(/ °$/, "°") : "",
+    humidity: hums.length ? `${Math.round(median(hums))} %` : "",
+    motion: motion.length ? motion.some(e => e.state === "on") : null,
+    open: openings.length ? openings.filter(e => e.state === "on").length : null,
+    leak: leaks.length ? leaks.some(e => e.state === "on") : null,
+  }
+}
+function statusLine(s) {
+  return [s.lights ? (s.lightsOn ? `${s.lightsOn} of ${s.lights} lights on` : "Lights off") : "", s.temp, s.humidity,
+    s.motion ? "Motion" : "", s.open ? `${s.open} open` : "", s.leak ? "Leak!" : ""].filter(Boolean).join(" · ")
+}
+
+// Summary cards for a room, in the readings grid.
+function statusCards(s) {
+  const card = (key, v, label) => ({ uid: key, entity: "", "value.text": v, "label.text": label, "rcard.tooltip": label })
+  return [
+    s.temp && card("temp", s.temp, "Temperature"), s.humidity && card("hum", s.humidity, "Humidity"),
+    s.motion != null && card("motion", s.motion ? "Active" : "Clear", "Motion"),
+    s.open != null && card("open", s.open ? `${s.open} open` : "Closed", "Doors & windows"),
+    s.leak != null && card("leak", s.leak ? "Wet!" : "Dry", "Leak sensors"),
+  ].filter(Boolean)
+}
+
+function roomCard(area, byId) {
+  const s = roomStatus(area, byId)
+  return { uid: area.id, area: area.id, scope: "area:" + area.id, "rname.text": area.name,
+    "rdetail.text": statusLine(s) || (area.c.length ? `${area.c.length} device${area.c.length === 1 ? "" : "s"}` : "No devices"),
+    "rlight.hidden": !s.lights, "rlight.image": { type: "symbol", src: s.lightsOn ? "lightbulb.fill" : "lightbulb" },
+    "rlight.contenttintcolour": s.lightsOn ? "systemYellowColor" : "secondaryLabelColor",
+    "room.background": s.lightsOn ? { light: "#FFCC0022", dark: "#FFCC0018" } : { light: "#0000000D", dark: "#FFFFFF14" } }
+}
+
+function scopeItems(cat) {
+  const items = [{ text: "★ Pinned", value: "pinned" }]
+  cat.forEach(f => {
+    items.push({ type: "separator" })
+    if (f.id) items.push({ text: f.name, value: "floor:" + f.id })
+    f.areas.forEach(a => items.push({ text: (f.id ? " " : "") + a.name, value: "area:" + a.id }))
+  })
+  return items
+}
+
+// A keyword argument ("home office", "home basement") to a scope: exact name, then prefix, then any word.
+function resolveScope(query, cat) {
+  const q = query.trim().toLowerCase()
+  if (!q) return ""
+  if (/^(pin|pinned|fav)/.test(q)) return "pinned"
+  const all = [...cat.filter(f => f.id).map(f => ({ s: "floor:" + f.id, n: f.name.toLowerCase(), id: f.id })),
+    ...allAreas(cat).map(a => ({ s: "area:" + a.id, n: a.name.toLowerCase(), id: a.id }))]
+  const hit = all.find(x => x.n === q || x.id === q) || all.find(x => x.n.startsWith(q)) || all.find(x => x.n.split(/\s+/).some(w => w.startsWith(q)))
+  return hit ? hit.s : ""
+}
+
+function parseScope(scope, cat) {
+  if (!SCOPE_ID.test(scope)) return { kind: "pinned" }
+  const [kind, id] = scope.split(":")
+  if (kind === "floor") { const floor = cat.find(f => f.id === id); return floor ? { kind, floor } : { kind: "pinned" } }
+  if (kind === "area") {
+    const floor = cat.find(f => f.areas.some(a => a.id === id))
+    return floor ? { kind, floor, area: floor.areas.find(a => a.id === id) } : { kind: "pinned" }
+  }
+  return { kind: "pinned" }
+}
+
+// Lights a view's "Lights on/off" buttons act on: the main lights of the room or of every room on the floor (not group entities).
+function viewLights(v) {
+  const areas = v.kind === "area" ? [v.area] : v.kind === "floor" ? v.floor.areas : []
+  return areas.flatMap(a => a.c.filter(id => validId(id) && domain(id) === "light"))
+}
+
+// ---------------------------------------------------------------- Render
+
 const NAME_FILTER = { type: "basic", args: "name.text", match: "{var:f}", matchmode: "wordmatchanyorder" }
-const PICK_FILTER = { type: "basic", args: "pkey.text", match: "{var:q}", matchmode: "wordmatchanyorder" }
+const ROOM_FILTER = { type: "basic", args: "rname.text", match: "{var:f}", matchmode: "wordmatchanyorder" }
 // Height of a grid of n cells; each row's h includes 8 of cell spacing, which the last row doesn't need.
 const rows = (n, cols, h) => ({ constraints: { size: { height: Math.max(1, Math.ceil(n / cols)) * h - 8 } } })
 
-function render(list) {
-  const byId = Object.fromEntries(list.map(e => [e.entity_id, e]))
-  const shown = pinned.map(id => byId[id]).filter(Boolean)
+function render(scope, cat, withScopes) {
+  const v = parseScope(scope, cat)
+  scope = v.kind === "pinned" ? "pinned" : `${v.kind}:${v.kind === "area" ? v.area.id : v.floor.id}`
+  const areas = v.kind === "area" ? [v.area] : v.kind === "floor" ? v.floor.areas : []
+  const ids = v.kind === "pinned" ? pinned : areas.flatMap(a => [...a.c, ...a.r])
+  const list = fetchStates(ids), byId = Object.fromEntries(list.map(e => [e.entity_id, e]))
+
+  let shown = [], readings = [], rooms = [], title = "", summary = ""
+  if (v.kind === "pinned") {
+    shown = pinned.map(id => byId[id]).filter(Boolean)
+    // Big number on top; unit and the name's first part (before any " | ") underneath, full name on hover.
+    readings = shown.filter(e => !isControl(e)).map(e => {
+      const unit = e.attributes.unit_of_measurement, val = entityValue(e)
+      return { uid: e.entity_id, entity: e.entity_id, "value.text": unit ? val.replace(` ${unit}`, "") : val, "rcard.tooltip": name(e),
+        "label.text": [name(e).split(" | ")[0], unit].filter(Boolean).join(" · ") }
+    })
+  } else if (v.kind === "area") {
+    // Groups first (they act on the whole room), then by kind and name.
+    const rank = e => (isGroup(e) ? -1 : 0) * 100 + (RANKED.includes(domain(e.entity_id)) ? RANKED.indexOf(domain(e.entity_id)) : 50)
+    shown = v.area.c.map(id => byId[id]).filter(Boolean).sort((a, b) => rank(a) - rank(b) || name(a).localeCompare(name(b)))
+    const s = roomStatus(v.area, byId)
+    readings = statusCards(s)
+    title = v.floor.id ? `${v.area.name} · ${v.floor.name}` : v.area.name
+    summary = statusLine(s) || "Nothing to report"
+  } else {
+    rooms = v.floor.areas.map(a => roomCard(a, byId))
+    const lights = viewLights(v).map(id => byId[id]).filter(e => e && !isGroup(e))
+    const on = lights.filter(e => e.state === "on").length, busy = rooms.filter(r => r["rlight.image"].src === "lightbulb.fill").length
+    title = v.floor.name
+    summary = lights.length ? (on ? `${on} of ${lights.length} lights on in ${busy} room${busy === 1 ? "" : "s"}` : "All lights off") : `${rooms.length} rooms`
+  }
+
   // Devices with extra controls get big tiles; plain on/off devices get small ones.
   const all = shown.filter(isControl).map(tile), rich = r => ["levelrow", "temprow", "warmrow", "huerow", "optrow", "moderow", "fanrow"].some(k => !r[`${k}.hidden`])
   const tiles = all.filter(rich), switches = all.filter(r => !rich(r))
-  // Big number on top; unit and the name's first part (before any " | ") underneath, full name on hover.
-  const readings = shown.filter(e => !isControl(e)).map(e => {
-    const unit = e.attributes.unit_of_measurement, v = value(e)
-    return { uid: e.entity_id, entity: e.entity_id, "value.text": unit ? v.replace(` ${unit}`, "") : v, "rcard.tooltip": name(e),
-      "label.text": [name(e).split(" | ")[0], unit].filter(Boolean).join(" · ") }
-  })
-  const ids = {
+  const hasLights = viewLights(v).length > 0
+  const ids2 = {
     setup: { hidden: true }, main: { hidden: false },
-    // Each refresh replaces the whole data object, so the filter has to come along too.
     tiles: { data: { src: tiles, filter: NAME_FILTER }, ...rows(tiles.length, 2, 160) },
     switches: { data: { src: switches, filter: NAME_FILTER }, ...rows(switches.length, 3, 74) },
+    rooms: { data: { src: rooms, filter: ROOM_FILTER }, ...rows(rooms.length, 2, 64) },
     readings: { data: { src: readings }, ...rows(readings.length, 4, 64) },
+    scopetitle: { text: title || " " }, scopesummary: { text: summary || " " },
+    scopeup: { hidden: v.kind !== "area" || !v.floor.id, tooltip: v.kind === "area" && v.floor.id ? `Back to ${v.floor.name}` : "" },
+    lightson: { hidden: !hasLights }, lightsoff: { hidden: !hasLights },
+    empty_title: { text: v.kind === "pinned" ? "Nothing here yet" : "No devices in this room" },
+    empty_detail: { text: v.kind === "pinned" ? "Search for your lights, aircon and sensors by name." : "Assign devices to this room in Home Assistant, or add any device to Pinned." },
     updated: { text: `${offlineSince ? "Offline · saved" : "Updated"} ${(offlineSince || new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` },
   }
+  if (withScopes) ids2.scope = { items: scopeItems(cat), selected: scope }
   // Sections are swapped in only when shown, since hidden components still take up space.
-  const sections = { empty: !shown.length, tiles: tiles.length > 0, switches: switches.length > 0, readings: readings.length > 0 }
-  const layout = JSON.stringify(sections), out = { variables: { entities: pinned.join("\n"), layout }, update: { relayout: true, ids } }
-  if (layout !== env("layout")) {
+  const sections = { scope: v.kind !== "pinned", empty: v.kind !== "floor" && !shown.length && !readings.length,
+    tiles: tiles.length > 0, switches: switches.length > 0, rooms: rooms.length > 0, readings: readings.length > 0 }
+  const layout = JSON.stringify(sections), out = { variables: { entities: pinned.join("\n"), layout, scope }, update: { relayout: true, ids: ids2 } }
+  if (layout !== env("layout") || withScopes) {
     out.replace = { ids: Object.fromEntries(Object.entries(sections).map(([key, show]) =>
-      [`sec_${key}`, show ? applyUpdates(fillBars(readJSON(`components/${key}.json`)), ids) : { type: "view" }])) }
+      [`sec_${key}`, show ? applyUpdates(fillBars(readJSON(`components/${key}.json`)), ids2) : { type: "view" }])) }
     out.window = { resize: { height: "auto" } }
   }
   return out
@@ -222,35 +480,45 @@ function applyUpdates(node, ids) {
   return node
 }
 
-// Pinned first, then things people control, then sensors, then the rest (buttons, diagnostics, updates).
-const rank = e => (pinned.includes(e.entity_id) ? -100 : 0) + (RANKED.includes(domain(e.entity_id)) ? RANKED.indexOf(domain(e.entity_id)) : 50)
+// ---------------------------------------------------------------- Picker
 
-function pickList(list) {
-  return list.slice().sort((a, b) => rank(a) - rank(b) || name(a).localeCompare(name(b))).slice(0, 500).map(e => {
-    const on = pinned.includes(e.entity_id)
-    return { uid: e.entity_id, entity: e.entity_id, "pname.text": name(e),
-      "pid.text": [KIND[domain(e.entity_id)] || domain(e.entity_id).replace(/_/g, " "), value(e)].filter(Boolean).join(" · "),
-      "pkey.text": `${name(e)} ${e.entity_id.replace(/[._]/g, " ")}`,
+// Pinned first, then things people control, then sensors, then the rest (buttons, settings).
+const rank = id => (pinned.includes(id) ? -100 : 0) + (RANKED.includes(domain(id)) ? RANKED.indexOf(domain(id)) : 50)
+
+// Matches every word of the query against name, room and ID, in any order; at most PICK_LIMIT rows (the list is searched here, not in Alfred).
+function pickList(all, query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean)
+  const hits = all.filter(([id, n, area]) => !UNPICKABLE.includes(domain(id)) && (!words.length || words.every(w => `${n} ${area} ${id.replace(/[._]/g, " ")}`.toLowerCase().includes(w))))
+  return hits.sort((a, b) => rank(a[0]) - rank(b[0]) || String(a[1]).localeCompare(String(b[1]))).slice(0, PICK_LIMIT).map(([id, n, area, state, unit]) => {
+    const on = pinned.includes(id)
+    return { uid: id, entity: id, "pname.text": n || id,
+      "pid.text": [KIND[domain(id)] || domain(id).replace(/_/g, " "), area, value(state, unit)].filter(Boolean).join(" · "),
       "check.image": { type: "symbol", src: on ? "checkmark.circle.fill" : "plus.circle" },
-      "check.contenttintcolour": on ? "systemGreenColor" : "secondaryLabelColor", "check.tooltip": on ? "Remove" : "Add" }
+      "check.contenttintcolour": on ? "systemGreenColor" : "secondaryLabelColor", "check.tooltip": on ? "Remove from Pinned" : "Add to Pinned" }
   })
 }
 
-function pickerSheet(list) {
+function pickerSheet(all) {
   const sheet = readJSON("components/picker.json")
-  sheet.sheet.root.components.find(c => c.id === "picker").data.src = pickList(list)
+  sheet.sheet.root.components.find(c => c.id === "picker").data.src = pickList(all, "")
   return sheet
 }
 
+// ---------------------------------------------------------------- Actions
+
 // A 0-100 level mapped onto the entity's own range and step.
 function setNumber(id, pct) {
-  const a = api(`states/${id}`).attributes, step = a.step || 1
+  const a = fetchState(id).attributes, step = a.step || 1
+  if (!Number.isFinite(a.min) || !Number.isFinite(a.max)) return
   return service(`${domain(id)}.set_value`, id, { value: Number((Math.round((a.min + (a.max - a.min) * pct / 100) / step) * step).toFixed(6)) })
 }
 
 function act(cmd, id, arg) {
-  const d = domain(id), e = () => api(`states/${id}`), n = Number(arg)
-  if (cmd === "toggle") return PRESS[d] ? service(`${d}.${PRESS[d]}`, id) : service("homeassistant.toggle", id)
+  const d = domain(id), e = () => fetchState(id), n = Number(arg)
+  if (["level", "step", "warm", "hue", "mode", "fan"].includes(cmd) && !Number.isFinite(n)) return
+  // Adjustments need the entity's current state; without it (unavailable, or missing) nothing is sent.
+  if (["step", "warm", "mode", "fan", "option", "option2"].includes(cmd) && ["unavailable", "unknown"].includes(e().state) && domain(id) !== "button") return
+  if (cmd === "toggle") return PRESS[d] ? service(`${d}.${PRESS[d]}`, id) : TOGGLE.includes(d) ? service("homeassistant.toggle", id) : undefined
   if (cmd === "level") return ({
     light: () => service("light.turn_on", id, { brightness_pct: n }),
     fan: () => service("fan.set_percentage", id, { percentage: n }),
@@ -261,20 +529,21 @@ function act(cmd, id, arg) {
   if (cmd === "step") {
     if (d === "climate") {
       const a = e().attributes
-      return service("climate.set_temperature", id, { temperature: Math.max(a.min_temp ?? 7, Math.min(a.max_temp ?? 35, (a.temperature ?? 22) + n * (a.target_temp_step || 1))) })
+      return service("climate.set_temperature", id, { temperature: Math.max(a.min_temp ?? 7, Math.min(a.max_temp ?? 35, (a.temperature ?? 22) + Math.sign(n) * (a.target_temp_step || 1))) })
     }
     const now = level(e())
-    if (now != null) return act("level", id, String(Math.max(isNumber(id) ? 0 : 1, Math.min(100, now + n * 10))))
+    if (now != null) return act("level", id, String(Math.max(isNumber(id) ? 0 : 1, Math.min(100, now + Math.sign(n) * 10))))
+    return
   }
-  if (cmd === "warm") return service("light.turn_on", id, { color_temp_kelvin: kelvinAt(e(), n) })
-  if (cmd === "hue") return service("light.turn_on", id, { hs_color: [n, 100] })
+  if (cmd === "warm" && d === "light") return service("light.turn_on", id, { color_temp_kelvin: kelvinAt(e(), n) })
+  if (cmd === "hue" && d === "light") return service("light.turn_on", id, { hs_color: [n, 100] })
   if (cmd === "mode" || cmd === "fan") {  // Chip buttons send their index; the entity's own list says what it means.
-    const [modes, fans] = options(e())
-    return act(cmd === "mode" ? "option" : "option2", id, (cmd === "mode" ? modes : fans)[n])
+    const [modes, fans] = options(e()), v = (cmd === "mode" ? modes : fans)[n]
+    return v == null ? undefined : act(cmd === "mode" ? "option" : "option2", id, v)
   }
-  if (cmd.startsWith("option")) {  // A refresh re-selecting the current value must not send a command.
-    const ent = e(), [, , sel, sel2] = options(ent)
-    if (arg === (cmd === "option" ? sel : sel2)) return
+  if (cmd.startsWith("option")) {  // A refresh re-selecting the current value, or a value the entity doesn't offer, must not send a command.
+    const ent = e(), [opts, opts2, sel, sel2] = options(ent)
+    if (arg === (cmd === "option" ? sel : sel2) || !(cmd === "option" ? opts : opts2).includes(arg)) return
   }
   if (cmd === "option") return ({
     climate: () => service("climate.set_hvac_mode", id, { hvac_mode: arg }),
@@ -288,9 +557,12 @@ function act(cmd, id, arg) {
   if (cmd === "pin") {
     pinned = pinned.includes(id) ? pinned.filter(p => p !== id) : [...pinned, id]
     // In the background: Alfred is waiting on this script, so a blocking call to Alfred would deadlock.
-    app.doShellScript(`osascript -e ${sh(`tell application id "com.runningwithcrayons.Alfred" to set configuration "entities" to value ${JSON.stringify(pinned.join("\n"))} in workflow "${env("alfred_workflow_bundleid") || "com.dullylabs.alfredui.home"}" exportable false`)} >/dev/null 2>&1 &`)
+    // Every pinned ID matched ENTITY_ID and the bundle ID matched [\w.-]+, so nothing here can break out of the AppleScript string.
+    app.doShellScript(`osascript -e ${sh(`tell application id "com.runningwithcrayons.Alfred" to set configuration "entities" to value "${pinned.join("\\n")}" in workflow "${bundleId}" exportable false`)} >/dev/null 2>&1 &`)
   }
 }
+
+const DEVICE_COMMANDS = ["toggle", "level", "step", "warm", "hue", "mode", "fan", "option", "option2", "pin"]
 
 function setup(heading, detail) {
   return JSON.stringify({ update: { ids: { setup: { hidden: false }, main: { hidden: true },
@@ -298,18 +570,58 @@ function setup(heading, detail) {
 }
 
 function run(argv) {
-  const [cmd = "state", id = "", arg = ""] = argv
+  const [cmd = "state", a1 = "", a2 = ""] = argv
   if (!mock && (!env("ha_url") || !token)) return setup("Connect Home Assistant", "")
+  if (!mock && !/^https?:\/\/[^\s/?#]+(:\d+)?(\/[^\s?#]*)?$/.test(url)) return setup("Check the Home Assistant address", "It should look like http://homeassistant.local:8123")
   try {
-    if (cmd === "firstrun") return JSON.stringify(pinned.length ? {} : pickerSheet(states(0)))
-    if (!["state", "pick"].includes(cmd)) {
-      if (!id) return JSON.stringify({})
-      act(cmd, id, arg)
+    let scope = SCOPE_ID.test(env("scope")) ? env("scope") : "pinned"
+    switch (cmd) {
+      case "open": {  // Launch: a keyword argument picks the room or floor; otherwise the last one shown.
+        const cat = catalog(120)
+        return JSON.stringify(render(resolveScope(env("query"), cat) || scope, cat, true))
+      }
+      case "firstrun":
+        return JSON.stringify(scope === "pinned" && !pinned.length && !env("query") ? pickerSheet(index(300)) : {})
+      case "scope":  // Picker or room card. Re-selecting the current scope (a refresh setting the picker) does nothing.
+        if (!SCOPE_ID.test(a1) || a1 === scope) return JSON.stringify({})
+        return JSON.stringify(render(a1, catalog(), true))
+      case "up": {
+        const cat = catalog(), v = parseScope(scope, cat)
+        return JSON.stringify(v.kind === "area" && v.floor.id ? render("floor:" + v.floor.id, cat, true) : {})
+      }
+      case "enter": {  // Return in the search field: open the selected room on a floor, else toggle the selected tile.
+        const cat = catalog()
+        if (scope.startsWith("floor:") && SCOPE_ID.test(a2)) return JSON.stringify(render(a2, cat, true))
+        // Return never unlocks, opens or sounds anything: locks, covers and sirens need a click on their own switch.
+        if (validId(a1) && !["lock", "cover", "siren"].includes(domain(a1))) act("toggle", a1)
+        return JSON.stringify(render(scope, cat, false))
+      }
+      case "lights": case "roomlights": {
+        if (cmd === "lights" ? !["on", "off"].includes(a1) : !/^[a-z0-9_]+$/.test(a1)) return JSON.stringify({})
+        const cat = catalog(), v = cmd === "lights" ? parseScope(scope, cat) : parseScope("area:" + a1, cat)
+        const ids = viewLights(v)
+        if (!ids.length) return JSON.stringify({})
+        // Room cards toggle: off if any light is on. The Lights on/off buttons say which.
+        const turnOn = cmd === "lights" ? a1 === "on" : !fetchStates(ids).some(e => e.state === "on" && !isGroup(e))
+        service(turnOn ? "light.turn_on" : "light.turn_off", ids)
+        return JSON.stringify(render(scope, cat, false))
+      }
+      case "pick": {
+        const out = render(scope, catalog(), false)
+        return JSON.stringify(Object.assign(out, pickerSheet(index(60))))
+      }
+      case "search":
+        return JSON.stringify({ update: { ids: { picker: { data: { src: pickList(index(300), a1) } } } } })
+      case "state":
+        return JSON.stringify(render(scope, catalog(), false))
+      default: {
+        if (!DEVICE_COMMANDS.includes(cmd) || !validId(a1)) return JSON.stringify({})
+        act(cmd, a1, a2)
+        const out = render(scope, catalog(), false)
+        if (cmd === "pin") out.update.ids.picker = { data: { src: pickList(index(300), env("q")) } }
+        return JSON.stringify(out)
+      }
     }
-    const list = states(["pick", "pin"].includes(cmd) ? 300 : 0), out = render(list)
-    if (cmd === "pin") out.update.ids.picker = { data: { src: pickList(list), filter: PICK_FILTER } }
-    if (cmd === "pick") Object.assign(out, pickerSheet(list))
-    return JSON.stringify(out)
   } catch (err) {
     return setup(String(err.message || err), "Check the address and token in Configure Workflow.")
   }

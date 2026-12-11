@@ -1,5 +1,5 @@
 {
-  "bundleid": "com.dullylabs.alfredui.home",
+  "bundleid": "io.denike.alfredui.home",
   "variablesconfig": {
     "ha_url": {
       "src": "variable",
@@ -13,10 +13,6 @@
       "src": "variable",
       "scriptenv": true
     },
-    "climate": {
-      "default": "",
-      "scriptenv": true
-    },
     "layout": {
       "default": "",
       "scriptenv": true
@@ -28,6 +24,19 @@
       "default": ""
     },
     "ha_mock": {
+      "src": "variable",
+      "scriptenv": true
+    },
+    "scope": {
+      "default": "pinned",
+      "persist": true,
+      "scriptenv": true
+    },
+    "query": {
+      "src": "args[0]",
+      "scriptenv": true
+    },
+    "ignore_readings": {
       "src": "variable",
       "scriptenv": true
     }
@@ -79,7 +88,7 @@
           "action": {
             "type": "script",
             "src": "scripts/home",
-            "args": "state"
+            "args": "open"
           }
         },
         {
@@ -151,35 +160,63 @@
           "shortcuts": [
             {
               "shortcut": "\u2190",
-              "action": {
-                "type": "function",
-                "src": "tiles",
-                "args": "selectleft"
-              }
+              "action": [
+                {
+                  "type": "function",
+                  "src": "tiles",
+                  "args": "selectleft"
+                },
+                {
+                  "type": "function",
+                  "src": "rooms",
+                  "args": "selectleft"
+                }
+              ]
             },
             {
               "shortcut": "\u2192",
-              "action": {
-                "type": "function",
-                "src": "tiles",
-                "args": "selectright"
-              }
+              "action": [
+                {
+                  "type": "function",
+                  "src": "tiles",
+                  "args": "selectright"
+                },
+                {
+                  "type": "function",
+                  "src": "rooms",
+                  "args": "selectright"
+                }
+              ]
             },
             {
               "shortcut": "\u2191",
-              "action": {
-                "type": "function",
-                "src": "tiles",
-                "args": "selectup"
-              }
+              "action": [
+                {
+                  "type": "function",
+                  "src": "tiles",
+                  "args": "selectup"
+                },
+                {
+                  "type": "function",
+                  "src": "rooms",
+                  "args": "selectup"
+                }
+              ]
             },
             {
               "shortcut": "\u2193",
-              "action": {
-                "type": "function",
-                "src": "tiles",
-                "args": "selectdown"
-              }
+              "action": [
+                {
+                  "type": "function",
+                  "src": "tiles",
+                  "args": "selectdown"
+                },
+                {
+                  "type": "function",
+                  "src": "rooms",
+                  "args": "selectdown"
+                }
+              ]
             },
             {
               "shortcut": "\u2318\u2191",
@@ -210,52 +247,99 @@
           ],
           "components": [
             {
-              "id": "filter",
-              "type": "textfield",
-              "focus": true,
-              "placeholder": "Search your home",
-              "bordered": false,
-              "focusring": false,
-              "background": null,
-              "font": {
-                "size": 20
-              },
-              "events": [
+              "type": "view",
+              "layout": "border",
+              "spacing": 8,
+              "components": [
                 {
-                  "triggers": "changed",
-                  "action": [
+                  "id": "filter",
+                  "type": "textfield",
+                  "focus": true,
+                  "placeholder": "Search your home",
+                  "bordered": false,
+                  "focusring": false,
+                  "background": null,
+                  "font": {
+                    "size": 20
+                  },
+                  "events": [
                     {
-                      "type": "json",
-                      "variables": {
-                        "f": "{value:filter.text}"
-                      },
-                      "src": {}
+                      "triggers": "changed",
+                      "action": [
+                        {
+                          "type": "json",
+                          "variables": {
+                            "f": "{value:filter.text}"
+                          },
+                          "src": {}
+                        },
+                        {
+                          "type": "function",
+                          "src": "tiles",
+                          "args": "filterdata"
+                        },
+                        {
+                          "type": "function",
+                          "src": "switches",
+                          "args": "filterdata"
+                        },
+                        {
+                          "type": "function",
+                          "src": "rooms",
+                          "args": "filterdata"
+                        }
+                      ]
                     },
                     {
-                      "type": "function",
-                      "src": "tiles",
-                      "args": "filterdata"
-                    },
-                    {
-                      "type": "function",
-                      "src": "switches",
-                      "args": "filterdata"
+                      "triggers": "actioned",
+                      "action": {
+                        "type": "script",
+                        "src": "scripts/home",
+                        "async": true,
+                        "args": [
+                          "enter",
+                          "{value:tiles.selected.entity}",
+                          "{value:rooms.selected.scope}"
+                        ]
+                      }
                     }
-                  ]
+                  ],
+                  "constraints": {
+                    "region": "centre"
+                  }
                 },
                 {
-                  "triggers": "actioned",
-                  "action": {
-                    "type": "script",
-                    "src": "scripts/home",
-                    "async": true,
-                    "args": [
-                      "toggle",
-                      "{value:tiles.selected.entity}"
-                    ]
-                  }
+                  "constraints": {
+                    "region": "right"
+                  },
+                  "id": "scope",
+                  "type": "picker",
+                  "tooltip": "Show pinned devices, a floor or a room",
+                  "items": [
+                    {
+                      "text": "\u2605 Pinned",
+                      "value": "pinned"
+                    }
+                  ],
+                  "events": [
+                    {
+                      "triggers": "changed",
+                      "action": {
+                        "type": "script",
+                        "src": "scripts/home",
+                        "args": [
+                          "scope",
+                          "{value:self.selected.value}"
+                        ]
+                      }
+                    }
+                  ]
                 }
               ]
+            },
+            {
+              "id": "sec_scope",
+              "type": "view"
             },
             {
               "id": "sec_empty",
@@ -267,6 +351,10 @@
             },
             {
               "id": "sec_switches",
+              "type": "view"
+            },
+            {
+              "id": "sec_rooms",
               "type": "view"
             },
             {

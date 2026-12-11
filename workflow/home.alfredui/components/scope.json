@@ -1,0 +1,129 @@
+{
+  "type": "view",
+  "layout": "border",
+  "spacing": 8,
+  "padding": 12,
+  "cornerradius": 12,
+  "background": {
+    "light": "#0000000D",
+    "dark": "#FFFFFF14"
+  },
+  "components": [
+    {
+      "constraints": {
+        "region": "left"
+      },
+      "type": "view",
+      "layout": "inline",
+      "spacing": 6,
+      "components": [
+        {
+          "id": "scopeup",
+          "type": "button",
+          "bordered": false,
+          "hidden": true,
+          "image": {
+            "type": "symbol",
+            "src": "chevron.left"
+          },
+          "font": {
+            "size": 15
+          },
+          "events": [
+            {
+              "action": {
+                "type": "script",
+                "src": "scripts/home",
+                "args": [
+                  "up"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "view",
+          "layout": "inline",
+          "direction": "vertical",
+          "spacing": 1,
+          "components": [
+            {
+              "id": "scopetitle",
+              "type": "label",
+              "text": " ",
+              "font": {
+                "size": 17,
+                "weight": "semibold"
+              }
+            },
+            {
+              "id": "scopesummary",
+              "type": "label",
+              "text": " ",
+              "colour": "secondaryLabelColor",
+              "font": {
+                "size": 11
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "constraints": {
+        "region": "right"
+      },
+      "type": "view",
+      "layout": "inline",
+      "spacing": 6,
+      "components": [
+        {
+          "id": "lightson",
+          "type": "button",
+          "text": "Lights on",
+          "tooltip": "Turn on every light here",
+          "image": {
+            "type": "symbol",
+            "src": "lightbulb.fill"
+          },
+          "events": [
+            {
+              "action": {
+                "type": "script",
+                "src": "scripts/home",
+                "async": true,
+                "args": [
+                  "lights",
+                  "on"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "lightsoff",
+          "type": "button",
+          "text": "Lights off",
+          "tooltip": "Turn off every light here",
+          "image": {
+            "type": "symbol",
+            "src": "lightbulb.slash"
+          },
+          "events": [
+            {
+              "action": {
+                "type": "script",
+                "src": "scripts/home",
+                "async": true,
+                "args": [
+                  "lights",
+                  "off"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -233,7 +233,7 @@
               "type": "separator"
             },
             {
-              "text": "Remove from panel",
+              "text": "Pin or unpin",
               "action": {
                 "type": "script",
                 "src": "scripts/home",

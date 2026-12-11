@@ -16,12 +16,14 @@
       "font": {
         "size": 17,
         "weight": "semibold"
-      }
+      },
+      "id": "empty_title"
     },
     {
       "type": "label",
       "colour": "secondaryLabelColor",
-      "text": "Search for your lights, aircon and sensors by name."
+      "text": "Search for your lights, aircon and sensors by name.",
+      "id": "empty_detail"
     },
     {
       "type": "template",

@@ -14,7 +14,7 @@
       },
       "shortcuts": [
         {
-          "shortcut": "↑",
+          "shortcut": "\u2191",
           "action": {
             "type": "function",
             "src": "picker",
@@ -22,7 +22,7 @@
           }
         },
         {
-          "shortcut": "↓",
+          "shortcut": "\u2193",
           "action": {
             "type": "function",
             "src": "picker",
@@ -52,7 +52,7 @@
               "id": "search",
               "type": "textfield",
               "focus": true,
-              "placeholder": "Search by name",
+              "placeholder": "Search by name, room or ID",
               "font": {
                 "size": 16
               },
@@ -72,9 +72,12 @@
                       "src": {}
                     },
                     {
-                      "type": "function",
-                      "src": "picker",
-                      "args": "filterdata"
+                      "type": "script",
+                      "src": "scripts/home",
+                      "args": [
+                        "search",
+                        "{value:search.text}"
+                      ]
                     }
                   ]
                 },
@@ -99,7 +102,7 @@
           },
           "id": "picker",
           "type": "dataview",
-          "placeholder": "Loading your devices…",
+          "placeholder": "Loading your devices\u2026",
           "behaviour": {
             "selection": {
               "wrap": "vertical"
@@ -182,12 +185,6 @@
             }
           },
           "data": {
-            "filter": {
-              "type": "basic",
-              "args": "pkey.text",
-              "match": "{var:q}",
-              "matchmode": "wordmatchanyorder"
-            },
             "src": []
           }
         },
@@ -204,7 +201,7 @@
               },
               "type": "label",
               "colour": "secondaryLabelColor",
-              "text": "↩ add or remove",
+              "text": "\u21a9 add or remove",
               "font": {
                 "size": 11
               }
@@ -215,7 +212,7 @@
               },
               "type": "button",
               "text": "Done",
-              "shortcut": "⌘↩",
+              "shortcut": "\u2318\u21a9",
               "events": [
                 {
                   "action": [

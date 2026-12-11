@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>bundleid</key>
-	<string>com.dullylabs.alfredui.home</string>
+	<string>io.denike.alfredui.home</string>
 	<key>connections</key>
 	<dict>
 		<key>HOME-KEYWORD</key>
@@ -49,7 +49,7 @@
 				<key>keyword</key>
 				<string>home</string>
 				<key>subtext</key>
-				<string>Control Home Assistant from Alfred</string>
+				<string>Home Assistant: pinned devices, or name a room or floor</string>
 				<key>text</key>
 				<string>Home</string>
 				<key>withspace</key>
@@ -186,6 +186,29 @@ Allow Alfred on your local network if macOS asks.</string>
 			<key>variable</key>
 			<string>entities</string>
 		</dict>
+		<dict>
+			<key>config</key>
+			<dict>
+				<key>default</key>
+				<string></string>
+				<key>placeholder</key>
+				<string>cpu|processor|nozzle|target|dew point|battery</string>
+				<key>required</key>
+				<false/>
+				<key>trim</key>
+				<true/>
+			</dict>
+			<key>description</key>
+			<string>Room temperature and humidity leave out sensors whose name or ID matches this pattern (equipment, not the room). Leave empty for the built-in list.</string>
+			<key>label</key>
+			<string>Ignore readings</string>
+			<key>type</key>
+			<string>textfield</string>
+			<key>variable</key>
+			<string>ignore_readings</string>
+		</dict>
 	</array>
+	<key>version</key>
+	<string>1.1.0</string>
 </dict>
 </plist>

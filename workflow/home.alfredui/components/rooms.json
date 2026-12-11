@@ -1,0 +1,156 @@
+{
+  "type": "view",
+  "layout": "inline",
+  "direction": "vertical",
+  "components": [
+    {
+      "id": "rooms",
+      "type": "dataview",
+      "cols": 2,
+      "spacing": 8,
+      "placeholder": "No match",
+      "constraints": {
+        "size": {
+          "height": 56
+        }
+      },
+      "cell": {
+        "height": 56,
+        "init": {
+          "room.border": {
+            "width": 0
+          }
+        },
+        "selected": {
+          "room.border": {
+            "width": 2,
+            "colour": "alfredSelectedResultBackgroundColor"
+          }
+        },
+        "root": {
+          "id": "room",
+          "type": "view",
+          "layout": "border",
+          "spacing": 8,
+          "padding": 10,
+          "cornerradius": 12,
+          "components": [
+            {
+              "constraints": {
+                "region": "left",
+                "size": {
+                  "width": 24
+                }
+              },
+              "id": "rlight",
+              "type": "button",
+              "bordered": false,
+              "font": {
+                "size": 18
+              },
+              "tooltip": "Room lights on or off",
+              "events": [
+                {
+                  "action": {
+                    "type": "script",
+                    "src": "scripts/home",
+                    "async": true,
+                    "args": [
+                      "roomlights",
+                      "{data:area}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "constraints": {
+                "region": "centre"
+              },
+              "type": "view",
+              "layout": "inline",
+              "direction": "vertical",
+              "spacing": 1,
+              "components": [
+                {
+                  "id": "rname",
+                  "type": "label",
+                  "font": {
+                    "weight": "semibold"
+                  }
+                },
+                {
+                  "id": "rdetail",
+                  "type": "label",
+                  "colour": "secondaryLabelColor",
+                  "font": {
+                    "size": 11
+                  }
+                }
+              ]
+            },
+            {
+              "constraints": {
+                "region": "right"
+              },
+              "id": "ropen",
+              "type": "button",
+              "bordered": false,
+              "tooltip": "Open room",
+              "image": {
+                "type": "symbol",
+                "src": "chevron.right"
+              },
+              "events": [
+                {
+                  "action": {
+                    "type": "script",
+                    "src": "scripts/home",
+                    "args": [
+                      "scope",
+                      "{data:scope}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "menu": [
+            {
+              "text": "Open room",
+              "action": {
+                "type": "script",
+                "src": "scripts/home",
+                "args": [
+                  "scope",
+                  "{data:scope}"
+                ]
+              }
+            },
+            {
+              "text": "Room lights on or off",
+              "action": {
+                "type": "script",
+                "src": "scripts/home",
+                "async": true,
+                "args": [
+                  "roomlights",
+                  "{data:area}"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "data": {
+        "filter": {
+          "type": "basic",
+          "args": "rname.text",
+          "match": "{var:f}",
+          "matchmode": "wordmatchanyorder"
+        },
+        "src": []
+      }
+    }
+  ]
+}
