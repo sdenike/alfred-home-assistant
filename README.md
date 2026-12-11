@@ -16,6 +16,7 @@ This is a fork of [dulangaj/alfred-home-assistant](https://github.com/dulangaj/a
 | `home pinned` | Your pinned devices |
 
 - The menu at the top right switches between Pinned, each floor and each room.
+- **Search:** type in the panel to search the whole home from any view. Results are the main controls of every room (plus pinned devices and devices with no room) whose name, room or kind matches, and matching room cards. Kind words work too: `heater` or `ac` finds thermostats, `plug` finds switches, `lamp` finds lights. <kbd>↩</kbd> toggles the selected result. Opening a room or picking a view ends the search. Settings such as "Child lock" stay out; find those with <kbd>⌘</kbd><kbd>E</kbd>.
 - **Room view:** the room's devices as tiles, and cards for temperature, humidity, motion, doors and windows, and leak sensors. The bar on top shows a summary and **Lights on** / **Lights off** for the whole room. **‹** goes back to the floor.
 - **Floor view:** one card per room. Click the bulb to turn that room's lights on or off, and the chevron (or <kbd>↩</kbd> on a selected card) to open the room. **Lights on** / **Lights off** act on the whole floor.
 - Search and pin any device or sensor with <kbd>⌘</kbd><kbd>E</kbd>; search matches name, room and entity ID.

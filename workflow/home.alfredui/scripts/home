@@ -1,12 +1,13 @@
 #!/usr/bin/osascript -l JavaScript
 // Home panel backend. Prints Alfred UI JSON actions.
 //   View:    open | state | firstrun | scope <pinned|floor:ID|area:ID> | up | enter <entity> <scope>
+//            (with text in the search field, f, every view shows whole-home search results instead)
 //   Picker:  pick | search <text> | pin <entity>
 //   Rooms:   lights <on|off> (whole view) | roomlights <area>
 //   Devices: toggle <id> | level <id> <pct> | step <id> <±1> | warm <id> <step> | hue <id> <degrees>
 //            mode <id> <i> | fan <id> <i> | option <id> <v> | option2 <id> <v>
 // Configuration (workflow variables): ha_url, ha_token, entities (pinned IDs, one per line), ignore_readings (regex).
-// Session variables: scope (persisted), query (keyword argument), layout, q.
+// Session variables: scope (persisted), query (keyword argument), layout, q (picker search), f (panel search).
 //
 // Home Assistant is read through POST /api/template, which returns only the entities on screen (a few KB)
 // instead of GET /api/states (every entity, often megabytes). Rooms and floors come from the same endpoint.
@@ -46,6 +47,11 @@ const RANKED = ["climate", "light", "switch", "fan", "humidifier", "cover", "med
 const UNPICKABLE = ["update", "event", "device_tracker", "conversation", "tts", "stt", "ai_task", "image", "camera", "zone", "sun", "person",
   "calendar", "todo", "assist_satellite", "wake_word", "automation", "tag", "notify", "text", "time", "date", "datetime", "timer_list"]
 const PICK_LIMIT = 200
+// Typing in the panel searches the whole home for these; extra words let "heater" find a thermostat and "plug" a switch.
+const FINDABLE = [...TOGGLE, "scene", "script"]
+const FIND_LIMIT = 12
+const SYNONYMS = { climate: "thermostat heat heater heating cool cooling ac aircon hvac", light: "lights lamp", switch: "plug outlet",
+  fan: "fans", cover: "blinds shade curtain", media_player: "tv speaker music", lock: "door", vacuum: "robot", humidifier: "dehumidifier" }
 // Only these attributes are sent back by Home Assistant; they are all the tiles read.
 const ATTRS = ["friendly_name", "unit_of_measurement", "device_class", "entity_id", "supported_color_modes", "color_mode", "brightness",
   "color_temp_kelvin", "min_color_temp_kelvin", "max_color_temp_kelvin", "hs_color", "effect_list", "effect", "percentage", "preset_modes",
@@ -254,13 +260,19 @@ function options(e) {  // [primary picker values, secondary picker values, selec
 
 const pctAt = i => Math.round((i + 1) * 100 / STEPS)
 
-function tile(e) {
+// The words a device is found by: name, room, ID, kind and its synonyms. Tiles carry it in a hidden label for the panel's own filter.
+const searchKey = (id, n, room) => [n, room, id.replace(/[._]/g, " "), KIND[domain(id)] || "", SYNONYMS[domain(id)] || ""].join(" ")
+const queryWords = q => String(q || "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+// Every query word starts some word of the text, in any order (as the panel's wordmatchanyorder filter does).
+const matches = (text, words) => { const t = String(text).toLowerCase().split(/[^\p{L}\p{N}]+/u); return words.every(w => t.some(x => x.startsWith(w))) }
+
+function tile(e, room = "") {
   const d = domain(e.entity_id), a = e.attributes, on = isOn(e) && TOGGLE.includes(d), lvl = level(e)
   const [opts, opts2, sel, sel2] = options(e)
   const climate = d === "climate", tint = climate && on && MODE_TINT[e.state]
   const state = climate ? LABEL[e.state] || e.state : isNumber(e.entity_id) ? entityValue(e) : lvl != null && on ? `${lvl}%` : e.state.replace(/_/g, " ")
   const row = {
-    uid: e.entity_id, entity: e.entity_id, "key.text": `${name(e)} ${e.entity_id.replace(/[._]/g, " ")}`,
+    uid: e.entity_id, entity: e.entity_id, "key.text": searchKey(e.entity_id, name(e), room),
     "name.text": name(e), "state.text": state, "switchview.hidden": !TOGGLE.includes(d), "run.hidden": !PRESS[d],
     "track.contenttintcolour": on ? "systemGreenColor" : "tertiaryLabelColor", "knobL.hidden": on, "knobR.hidden": !on,
     "icon.image": { type: "symbol", src: (SYMBOL[d] || "circle.dotted") + (on ? ".fill" : "") },
@@ -407,20 +419,44 @@ function viewLights(v) {
 
 // ---------------------------------------------------------------- Render
 
-const NAME_FILTER = { type: "basic", args: "name.text", match: "{var:f}", matchmode: "wordmatchanyorder" }
+const NAME_FILTER = { type: "basic", args: "key.text", match: "{var:f}", matchmode: "wordmatchanyorder" }
 const ROOM_FILTER = { type: "basic", args: "rname.text", match: "{var:f}", matchmode: "wordmatchanyorder" }
 // Height of a grid of n cells; each row's h includes 8 of cell spacing, which the last row doesn't need.
 const rows = (n, cols, h) => ({ constraints: { size: { height: Math.max(1, Math.ceil(n / cols)) * h - 8 } } })
 
+// Whole-home search: controls whose name, room, ID or kind matches every word, and rooms whose name does.
+// Only a room's main controls (as in the room view), pinned entities and entities with no room are searched, so a
+// heater's "Child lock" and "Disable LED" switches stay out; ⌘E still finds everything.
+function find(words, cat) {
+  const main = new Set(allAreas(cat).flatMap(a => a.c))
+  const hits = index(300).filter(([id, n, room]) => FINDABLE.includes(domain(id)) && validId(id) &&
+    (main.has(id) || pinned.includes(id) || !room) && matches(searchKey(id, n, room), words))
+  // Name matches before room-only matches; unavailable devices last.
+  const byName = h => (h[3] === "unavailable" ? 2 : 0) + (matches(h[1] || "", words) ? 0 : 1)
+  hits.sort((a, b) => byName(a) - byName(b) || rank(a[0]) - rank(b[0]) || String(a[1]).localeCompare(String(b[1])))
+  return { ids: hits.slice(0, FIND_LIMIT).map(h => h[0]), more: Math.max(0, hits.length - FIND_LIMIT),
+    room: Object.fromEntries(hits.map(h => [h[0], h[2]])), areas: allAreas(cat).filter(a => matches(a.name, words)) }
+}
+
 function render(scope, cat, withScopes) {
   const v = parseScope(scope, cat)
   scope = v.kind === "pinned" ? "pinned" : `${v.kind}:${v.kind === "area" ? v.area.id : v.floor.id}`
-  const areas = v.kind === "area" ? [v.area] : v.kind === "floor" ? v.floor.areas : []
-  const ids = v.kind === "pinned" ? pinned : areas.flatMap(a => [...a.c, ...a.r])
+  // Opening a view (keyword, menu, room card) ends a search.
+  const query = withScopes ? "" : env("f").trim(), found = queryWords(query).length ? find(queryWords(query), cat) : null
+  const areas = found ? found.areas : v.kind === "area" ? [v.area] : v.kind === "floor" ? v.floor.areas : []
+  const ids = found ? [...found.ids, ...areas.flatMap(a => [...a.c, ...a.r])] : v.kind === "pinned" ? pinned : areas.flatMap(a => [...a.c, ...a.r])
   const list = fetchStates(ids), byId = Object.fromEntries(list.map(e => [e.entity_id, e]))
+  const roomOf = Object.fromEntries(allAreas(cat).flatMap(a => a.c.map(id => [id, a.name])))
 
   let shown = [], readings = [], rooms = [], title = "", summary = ""
-  if (v.kind === "pinned") {
+  if (found) {
+    shown = found.ids.map(id => byId[id]).filter(Boolean)
+    found.ids.forEach(id => { roomOf[id] = roomOf[id] || found.room[id] })
+    rooms = areas.map(a => roomCard(a, byId))
+    const n = shown.length + rooms.length
+    title = `Results for \u201c${query}\u201d`
+    summary = n ? `${shown.length ? `${shown.length}${found.more ? "+" : ""} device${shown.length === 1 ? "" : "s"}` : ""}${shown.length && rooms.length ? " · " : ""}${rooms.length ? `${rooms.length} room${rooms.length === 1 ? "" : "s"}` : ""}` : "No matches"
+  } else if (v.kind === "pinned") {
     shown = pinned.map(id => byId[id]).filter(Boolean)
     // Big number on top; unit and the name's first part (before any " | ") underneath, full name on hover.
     readings = shown.filter(e => !isControl(e)).map(e => {
@@ -445,9 +481,9 @@ function render(scope, cat, withScopes) {
   }
 
   // Devices with extra controls get big tiles; plain on/off devices get small ones.
-  const all = shown.filter(isControl).map(tile), rich = r => ["levelrow", "temprow", "warmrow", "huerow", "optrow", "moderow", "fanrow"].some(k => !r[`${k}.hidden`])
+  const all = shown.filter(isControl).map(e => tile(e, roomOf[e.entity_id] || "")), rich = r => ["levelrow", "temprow", "warmrow", "huerow", "optrow", "moderow", "fanrow"].some(k => !r[`${k}.hidden`])
   const tiles = all.filter(rich), switches = all.filter(r => !rich(r))
-  const hasLights = viewLights(v).length > 0
+  const hasLights = !found && viewLights(v).length > 0
   const ids2 = {
     setup: { hidden: true }, main: { hidden: false },
     tiles: { data: { src: tiles, filter: NAME_FILTER }, ...rows(tiles.length, 2, 160) },
@@ -455,17 +491,18 @@ function render(scope, cat, withScopes) {
     rooms: { data: { src: rooms, filter: ROOM_FILTER }, ...rows(rooms.length, 2, 64) },
     readings: { data: { src: readings }, ...rows(readings.length, 4, 64) },
     scopetitle: { text: title || " " }, scopesummary: { text: summary || " " },
-    scopeup: { hidden: v.kind !== "area" || !v.floor.id, tooltip: v.kind === "area" && v.floor.id ? `Back to ${v.floor.name}` : "" },
+    scopeup: { hidden: !!found || v.kind !== "area" || !v.floor.id, tooltip: v.kind === "area" && v.floor.id ? `Back to ${v.floor.name}` : "" },
     lightson: { hidden: !hasLights }, lightsoff: { hidden: !hasLights },
-    empty_title: { text: v.kind === "pinned" ? "Nothing here yet" : "No devices in this room" },
-    empty_detail: { text: v.kind === "pinned" ? "Search for your lights, aircon and sensors by name." : "Assign devices to this room in Home Assistant, or add any device to Pinned." },
+    empty_title: { text: found ? "Nothing matches" : v.kind === "pinned" ? "Nothing here yet" : "No devices in this room" },
+    empty_detail: { text: found ? "Search sensors and settings too with \u2318E." : v.kind === "pinned" ? "Search for your lights, aircon and sensors by name." : "Assign devices to this room in Home Assistant, or add any device to Pinned." },
     updated: { text: `${offlineSince ? "Offline · saved" : "Updated"} ${(offlineSince || new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` },
   }
   if (withScopes) ids2.scope = { items: scopeItems(cat), selected: scope }
+  if (withScopes && env("f")) ids2.filter = { text: "" }
   // Sections are swapped in only when shown, since hidden components still take up space.
-  const sections = { scope: v.kind !== "pinned", empty: v.kind !== "floor" && !shown.length && !readings.length,
+  const sections = { scope: !!found || v.kind !== "pinned", empty: found ? !shown.length && !rooms.length : v.kind !== "floor" && !shown.length && !readings.length,
     tiles: tiles.length > 0, switches: switches.length > 0, rooms: rooms.length > 0, readings: readings.length > 0 }
-  const layout = JSON.stringify(sections), out = { variables: { entities: pinned.join("\n"), layout, scope }, update: { relayout: true, ids: ids2 } }
+  const layout = JSON.stringify(sections), out = { variables: { entities: pinned.join("\n"), layout, scope, ...(withScopes ? { f: "" } : {}) }, update: { relayout: true, ids: ids2 } }
   if (layout !== env("layout") || withScopes) {
     out.replace = { ids: Object.fromEntries(Object.entries(sections).map(([key, show]) =>
       [`sec_${key}`, show ? applyUpdates(fillBars(readJSON(`components/${key}.json`)), ids2) : { type: "view" }])) }
@@ -583,15 +620,15 @@ function run(argv) {
       case "firstrun":
         return JSON.stringify(scope === "pinned" && !pinned.length && !env("query") ? pickerSheet(index(300)) : {})
       case "scope":  // Picker or room card. Re-selecting the current scope (a refresh setting the picker) does nothing.
-        if (!SCOPE_ID.test(a1) || a1 === scope) return JSON.stringify({})
+        if (!SCOPE_ID.test(a1) || a1 === scope && !env("f")) return JSON.stringify({})
         return JSON.stringify(render(a1, catalog(), true))
       case "up": {
         const cat = catalog(), v = parseScope(scope, cat)
         return JSON.stringify(v.kind === "area" && v.floor.id ? render("floor:" + v.floor.id, cat, true) : {})
       }
-      case "enter": {  // Return in the search field: open the selected room on a floor, else toggle the selected tile.
-        const cat = catalog()
-        if (scope.startsWith("floor:") && SCOPE_ID.test(a2)) return JSON.stringify(render(a2, cat, true))
+      case "enter": {  // Return in the search field: toggle the selected search result, or open the selected room on a floor, else toggle the selected tile.
+        const cat = catalog(), searching = queryWords(env("f")).length > 0
+        if ((searching ? !validId(a1) : scope.startsWith("floor:")) && SCOPE_ID.test(a2)) return JSON.stringify(render(a2, cat, true))
         // Return never unlocks, opens or sounds anything: locks, covers and sirens need a click on their own switch.
         if (validId(a1) && !["lock", "cover", "siren"].includes(domain(a1))) act("toggle", a1)
         return JSON.stringify(render(scope, cat, false))

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0 (2026-12-11), fork
+
+### Added
+- Typing in the panel searches the whole home, not just the current view: matching devices from every room and matching room cards, with kind words (`heater`, `ac`, `plug`, `lamp`) as synonyms. Return toggles the selected result; opening a view clears the search.
+
 ## 1.1.0 (2026-12-11), fork
 
 ### Added

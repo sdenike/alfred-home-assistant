@@ -209,6 +209,6 @@ Allow Alfred on your local network if macOS asks.</string>
 		</dict>
 	</array>
 	<key>version</key>
-	<string>1.1.0</string>
+	<string>1.2.0</string>
 </dict>
 </plist>

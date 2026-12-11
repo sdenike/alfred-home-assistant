@@ -21,7 +21,8 @@
       "default": ""
     },
     "f": {
-      "default": ""
+      "default": "",
+      "scriptenv": true
     },
     "ha_mock": {
       "src": "variable",
@@ -287,6 +288,13 @@
                           "type": "function",
                           "src": "rooms",
                           "args": "filterdata"
+                        },
+                        {
+                          "type": "script",
+                          "src": "scripts/home",
+                          "args": [
+                            "state"
+                          ]
                         }
                       ]
                     },
