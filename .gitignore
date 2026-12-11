@@ -3,3 +3,8 @@ prefs.plist
 *.alfredworkflow
 .dev/
 dist/
+# Local secrets and scratch files: never commit tokens or Home Assistant addresses.
+.env
+.env.*
+*.hdr
+*.token
