@@ -2,7 +2,7 @@
 
 Control your Home Assistant devices from an Alfred 6 panel, by pinned favourites or by floor and room.
 
-This is a fork of [dulangaj/alfred-home-assistant](https://github.com/dulangaj/alfred-home-assistant) that adds floors and rooms, makes refreshes much faster, and tightens input checks. See [CHANGELOG.md](CHANGELOG.md).
+This is a fork of [dulangaj/alfred-home-assistant](https://github.com/dulangaj/alfred-home-assistant) that adds floors and rooms, whole-home search, much faster refreshes and tighter input checks.
 
 ![Home panel](screenshot.png)
 
