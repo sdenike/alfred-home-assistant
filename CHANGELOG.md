@@ -2,6 +2,13 @@
 
 Changes in this fork of [dulangaj/alfred-home-assistant](https://github.com/dulangaj/alfred-home-assistant). The original has no version history; 1.0.0 below is its state when forked.
 
+## 1.2.1 (2026-12-18), fork
+
+### Changed
+- Typing in the search field no longer waits for the script: each keystroke's search runs in the background.
+- While typing, device states read from Home Assistant in the last 20 seconds are reused instead of being fetched again. The 15-second refresh and every command still read fresh states.
+- Whole-home search starts at two letters. A single letter only filters the view on screen.
+
 ## 1.2.0 (2026-12-11), fork
 
 ### Added

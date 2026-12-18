@@ -292,8 +292,9 @@
                         {
                           "type": "script",
                           "src": "scripts/home",
+                          "async": true,
                           "args": [
-                            "state"
+                            "find"
                           ]
                         }
                       ]

@@ -1,6 +1,6 @@
 #!/usr/bin/osascript -l JavaScript
 // Home panel backend. Prints Alfred UI JSON actions.
-//   View:    open | state | firstrun | scope <pinned|floor:ID|area:ID> | up | enter <entity> <scope>
+//   View:    open | state | find (state while typing: reuses states read in the last FIND_CACHE seconds) | firstrun | scope <pinned|floor:ID|area:ID> | up | enter <entity> <scope>
 //            (with text in the search field, f, every view shows whole-home search results instead)
 //   Picker:  pick | search <text> | pin <entity>
 //   Rooms:   lights <on|off> (whole view) | roomlights <area>
@@ -49,7 +49,7 @@ const UNPICKABLE = ["update", "event", "device_tracker", "conversation", "tts", 
 const PICK_LIMIT = 200
 // Typing in the panel searches the whole home for these; extra words let "heater" find a thermostat and "plug" a switch.
 const FINDABLE = [...TOGGLE, "scene", "script"]
-const FIND_LIMIT = 12
+const FIND_LIMIT = 12, FIND_MIN = 2, FIND_CACHE = 20
 const SYNONYMS = { climate: "thermostat heat heater heating cool cooling ac aircon hvac", light: "lights lamp", switch: "plug outlet",
   fan: "fans", cover: "blinds shade curtain", media_player: "tv speaker music", lock: "door", vacuum: "robot", humidifier: "dehumidifier" }
 // Only these attributes are sent back by Home Assistant; they are all the tiles read.
@@ -159,10 +159,19 @@ function cached(name, maxAge, load) {
 // ---------------------------------------------------------------- Data
 
 // States of just these entities; the last ones seen are kept so the panel still shows something when Home Assistant is down.
-function fetchStates(ids) {
+// maxAge (seconds): when every entity was read from Home Assistant that recently, answer from the cache without a request.
+// Typing in the search field uses this; the 15-second pulse and every command still read fresh.
+const SEEN = "_seen"  // states.json: entity ID -> when it was last read (ms); never a valid entity ID
+function fetchStates(ids, maxAge = 0) {
   ids = [...new Set(ids.filter(validId))]
   if (!ids.length) return []
   if (mock) return mockStates().filter(e => ids.includes(e.entity_id))
+  if (maxAge > 0 && cacheAge("states.json")) {
+    try {
+      const saved = readJSON(CACHE + "states.json"), seen = saved[SEEN] || {}, oldest = Date.now() - maxAge * 1000
+      if (ids.every(id => saved[id] && seen[id] >= oldest)) return ids.map(id => saved[id])
+    } catch {}
+  }
   let list
   try { list = template(T_STATES, { ids, keys: ATTRS }) } catch (err) {
     const c = cacheAge("states.json")
@@ -172,7 +181,8 @@ function fetchStates(ids) {
     return ids.map(id => saved[id]).filter(Boolean)
   }
   const c = cacheAge("states.json"), saved = c ? readJSON(CACHE + "states.json") : {}
-  list.forEach(e => { saved[e.entity_id] = e })
+  const seen = saved[SEEN] || (saved[SEEN] = {}), now = Date.now()
+  list.forEach(e => { saved[e.entity_id] = e; seen[e.entity_id] = now })
   cacheWrite("states.json", saved)
   return list
 }
@@ -438,14 +448,15 @@ function find(words, cat) {
     room: Object.fromEntries(hits.map(h => [h[0], h[2]])), areas: allAreas(cat).filter(a => matches(a.name, words)) }
 }
 
-function render(scope, cat, withScopes) {
+function render(scope, cat, withScopes, maxAge = 0) {
   const v = parseScope(scope, cat)
   scope = v.kind === "pinned" ? "pinned" : `${v.kind}:${v.kind === "area" ? v.area.id : v.floor.id}`
   // Opening a view (keyword, menu, room card) ends a search.
-  const query = withScopes ? "" : env("f").trim(), found = queryWords(query).length ? find(queryWords(query), cat) : null
+  // A single letter matches half the home, so the search starts at FIND_MIN letters; until then the panel's own filter narrows the view.
+  const query = withScopes ? "" : env("f").trim(), found = query.length >= FIND_MIN && queryWords(query).length ? find(queryWords(query), cat) : null
   const areas = found ? found.areas : v.kind === "area" ? [v.area] : v.kind === "floor" ? v.floor.areas : []
   const ids = found ? [...found.ids, ...areas.flatMap(a => [...a.c, ...a.r])] : v.kind === "pinned" ? pinned : areas.flatMap(a => [...a.c, ...a.r])
-  const list = fetchStates(ids), byId = Object.fromEntries(list.map(e => [e.entity_id, e]))
+  const list = fetchStates(ids, maxAge), byId = Object.fromEntries(list.map(e => [e.entity_id, e]))
   const roomOf = Object.fromEntries(allAreas(cat).flatMap(a => a.c.map(id => [id, a.name])))
 
   let shown = [], readings = [], rooms = [], title = "", summary = ""
@@ -627,7 +638,7 @@ function run(argv) {
         return JSON.stringify(v.kind === "area" && v.floor.id ? render("floor:" + v.floor.id, cat, true) : {})
       }
       case "enter": {  // Return in the search field: toggle the selected search result, or open the selected room on a floor, else toggle the selected tile.
-        const cat = catalog(), searching = queryWords(env("f")).length > 0
+        const cat = catalog(), searching = env("f").trim().length >= FIND_MIN && queryWords(env("f")).length > 0
         if ((searching ? !validId(a1) : scope.startsWith("floor:")) && SCOPE_ID.test(a2)) return JSON.stringify(render(a2, cat, true))
         // Return never unlocks, opens or sounds anything: locks, covers and sirens need a click on their own switch.
         if (validId(a1) && !["lock", "cover", "siren"].includes(domain(a1))) act("toggle", a1)
@@ -651,6 +662,8 @@ function run(argv) {
         return JSON.stringify({ update: { ids: { picker: { data: { src: pickList(index(300), a1) } } } } })
       case "state":
         return JSON.stringify(render(scope, catalog(), false))
+      case "find":  // Each keystroke in the search field. Runs in the background, so it must be quick and may reuse recent states.
+        return JSON.stringify(render(scope, catalog(), false, FIND_CACHE))
       default: {
         if (!DEVICE_COMMANDS.includes(cmd) || !validId(a1)) return JSON.stringify({})
         act(cmd, a1, a2)
